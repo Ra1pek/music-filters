@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подбор музыки</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="hero">
+      <h1>Подбор музыки</h1>
+      <p>Выбери настроение, жанр и остальное — сайт покажет подходящие песни.</p>
+    </header>
+
+    <section class="panel" id="panel" aria-label="Фильтры"></section>
+
+    <div class="toolbar">
+      <span id="count" class="count">Найдено: 0</span>
+      <div class="actions">
+        <button id="randomBtn" class="btn ghost" type="button">Случайная</button>
+        <button id="resetBtn" class="btn" type="button">Сбросить</button>
+      </div>
+    </div>
+
+    <div id="note" class="note hidden"></div>
+
+    <main id="results" class="results"></main>
+
+    <footer class="foot">
+      Длительности треков указаны приблизительно. В базе <span id="total">0</span> песен.
+    </footer>
+  </div>
+
+  <script src="tracks.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
