@@ -1,7 +1,14 @@
-/* Логика фильтров. Зависит от массива TRACKS из tracks.js */
+/* Логика фильтров. Зависит от TRACKS (tracks.js) и, если есть, TRACKS_AUTO (tracks_auto.js) */
 
 (function () {
   "use strict";
+
+  const DB = TRACKS.concat(typeof TRACKS_AUTO !== "undefined" ? TRACKS_AUTO : []);
+
+  // Верхняя граница ползунка длительности — по самому длинному треку в базе,
+  // иначе часть треков отсекалась бы уже при пустых фильтрах.
+  const DUR_MAX = Math.ceil(Math.max.apply(null, DB.map(function (t) { return t.dur; })) / 60) * 60;
+  const CAP = 240;     // сколько карточек рисуем за раз
 
   const GROUPS = [
     {
@@ -35,21 +42,19 @@
       values: ["до 70-х", "70-е", "80-е", "90-е", "2000-е", "2010-е", "2020-е"]
     },
     {
-      key: "dur", title: "Длительность", multi: true,
-      values: ["до 3 минут", "3–6 минут", "больше 6 минут"]
+      key: "dur", title: "Длительность", type: "range",
+      min: 0, max: DUR_MAX, step: 10
     }
   ];
 
-  // Порядок ослабления, если точных совпадений нет. Настроение и энергия — последними.
   const RELAX_ORDER = ["dur", "era", "genre", "tempo", "lang", "energy"];
-
   const TITLES = {};
   GROUPS.forEach(function (g) { TITLES[g.key] = g.title; });
 
-  // Состояние фильтров
   const state = {};
   GROUPS.forEach(function (g) {
-    state[g.key] = g.multi ? new Set() : null;
+    if (g.type === "range") state[g.key] = { min: g.min, max: g.max };
+    else state[g.key] = g.multi ? new Set() : null;
   });
 
   const panel = document.getElementById("panel");
@@ -60,15 +65,11 @@
   const resetBtn = document.getElementById("resetBtn");
   const randomBtn = document.getElementById("randomBtn");
 
-  totalEl.textContent = String(TRACKS.length);
+  totalEl.textContent = String(DB.length);
+
+  let limit = CAP;
 
   /* ---------- Вспомогательное ---------- */
-
-  function bucket(dur) {
-    if (dur < 180) return "до 3 минут";
-    if (dur <= 360) return "3–6 минут";
-    return "больше 6 минут";
-  }
 
   function fmtDur(sec) {
     const m = Math.floor(sec / 60);
@@ -86,14 +87,16 @@
 
   function isActive(key) {
     const v = state[key];
-    return (v instanceof Set) ? v.size > 0 : v !== null;
+    if (v instanceof Set) return v.size > 0;
+    if (v && typeof v === "object") return v.min > DUR_MAX * 0 || v.max < DUR_MAX;
+    return v !== null;
   }
 
   function hasAny() {
     return GROUPS.some(function (g) { return isActive(g.key); });
   }
 
-  /* ---------- Подсчёт совпадений ---------- */
+  /* ---------- Проверка трека ---------- */
 
   function test(track, st) {
     if (st.mood.size && !track.mood.some(function (m) { return st.mood.has(m); })) return false;
@@ -102,38 +105,39 @@
     if (st.tempo !== null && track.tempo !== st.tempo) return false;
     if (st.lang !== null && track.lang !== st.lang) return false;
     if (st.era.size && !st.era.has(track.era)) return false;
-    if (st.dur.size && !st.dur.has(bucket(track.dur))) return false;
+    if (track.dur < st.dur.min || track.dur > st.dur.max) return false;
     return true;
   }
 
   function cloneState() {
     const copy = {};
     GROUPS.forEach(function (g) {
-      copy[g.key] = g.multi ? new Set(state[g.key]) : state[g.key];
+      if (g.type === "range") copy[g.key] = { min: state[g.key].min, max: state[g.key].max };
+      else copy[g.key] = g.multi ? new Set(state[g.key]) : state[g.key];
     });
     return copy;
   }
 
   function compute() {
-    let st = cloneState();
-    let list = TRACKS.filter(function (t) { return test(t, st); });
-
+    const st = cloneState();
+    let list = DB.filter(function (t) { return test(t, st); });
     if (list.length > 0) return { list: list, dropped: [] };
 
     const dropped = [];
     for (let i = 0; i < RELAX_ORDER.length; i++) {
       const key = RELAX_ORDER[i];
       if (!isActive(key)) continue;
-      if (st[key] instanceof Set) st[key].clear(); else st[key] = null;
+      if (st[key] instanceof Set) st[key].clear();
+      else if (st[key] && typeof st[key] === "object") { st[key].min = 0; st[key].max = DUR_MAX; }
+      else st[key] = null;
       dropped.push(key);
-      list = TRACKS.filter(function (t) { return test(t, st); });
+      list = DB.filter(function (t) { return test(t, st); });
       if (list.length > 0) break;
     }
-
     return { list: list, dropped: dropped };
   }
 
-  /* ---------- Отрисовка фильтров ---------- */
+  /* ---------- Фильтры ---------- */
 
   const chipRefs = {};
 
@@ -146,41 +150,114 @@
       title.className = "group-title";
       title.textContent = g.title;
 
-      const chips = document.createElement("div");
-      chips.className = "chips";
+      group.appendChild(title);
 
-      chipRefs[g.key] = [];
+      if (g.type === "range") {
+        group.appendChild(buildRange(g));
+      } else {
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        chipRefs[g.key] = [];
 
-      g.values.forEach(function (raw) {
-        const value = (typeof raw === "object") ? raw.v : raw;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "chip";
-        btn.textContent = labelOf(g, value);
+        g.values.forEach(function (raw) {
+          const value = (typeof raw === "object") ? raw.v : raw;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "chip";
+          btn.textContent = labelOf(g, value);
 
-        const n = countValue(g.key, value);
-        const span = document.createElement("span");
-        span.className = "num";
-        span.textContent = String(n);
-        btn.appendChild(span);
+          const n = countValue(g.key, value);
+          const span = document.createElement("span");
+          span.className = "num";
+          span.textContent = String(n);
+          btn.appendChild(span);
 
-        btn.addEventListener("click", function () {
-          toggle(g, value);
+          btn.addEventListener("click", function () { toggle(g, value); });
+
+          chips.appendChild(btn);
+          chipRefs[g.key].push({ value: value, el: btn });
         });
 
-        chips.appendChild(btn);
-        chipRefs[g.key].push({ value: value, el: btn });
-      });
+        group.appendChild(chips);
+      }
 
-      group.appendChild(title);
-      group.appendChild(chips);
       panel.appendChild(group);
     });
   }
 
+  function buildRange(g) {
+    const wrap = document.createElement("div");
+    wrap.className = "range";
+
+    const head = document.createElement("div");
+    head.className = "range-head";
+    const from = document.createElement("span");
+    const to = document.createElement("span");
+    head.appendChild(from);
+    head.appendChild(document.createTextNode("  —  "));
+    head.appendChild(to);
+
+    const track = document.createElement("div");
+    track.className = "range-track";
+
+    const fill = document.createElement("div");
+    fill.className = "range-fill";
+
+    const minInput = document.createElement("input");
+    minInput.type = "range";
+    minInput.min = String(g.min);
+    minInput.max = String(g.max);
+    minInput.step = String(g.step);
+    minInput.value = String(g.min);
+    minInput.className = "range-input range-min";
+    minInput.setAttribute("aria-label", "Минимальная длительность");
+
+    const maxInput = document.createElement("input");
+    maxInput.type = "range";
+    maxInput.min = String(g.min);
+    maxInput.max = String(g.max);
+    maxInput.step = String(g.step);
+    maxInput.value = String(g.max);
+    maxInput.className = "range-input range-max";
+    maxInput.setAttribute("aria-label", "Максимальная длительность");
+
+    function sync() {
+      let lo = Number(minInput.value);
+      let hi = Number(maxInput.value);
+      if (lo > hi) {
+        if (document.activeElement === minInput) { lo = hi; minInput.value = String(hi); }
+        else { hi = lo; maxInput.value = String(lo); }
+      }
+      state.dur.min = lo;
+      state.dur.max = hi;
+      from.textContent = fmtDur(lo);
+      to.textContent = fmtDur(hi);
+      const left = (lo / DUR_MAX) * 100;
+      const right = 100 - (hi / DUR_MAX) * 100;
+      fill.style.left = left + "%";
+      fill.style.right = right + "%";
+      limit = CAP;
+      render();
+    }
+
+    minInput.addEventListener("input", sync);
+    maxInput.addEventListener("input", sync);
+
+    track.appendChild(fill);
+    track.appendChild(minInput);
+    track.appendChild(maxInput);
+
+    wrap.appendChild(head);
+    wrap.appendChild(track);
+
+    from.textContent = fmtDur(g.min);
+    to.textContent = fmtDur(g.max);
+
+    return wrap;
+  }
+
   function countValue(key, value) {
-    return TRACKS.filter(function (t) {
-      if (key === "dur") return bucket(t.dur) === value;
+    return DB.filter(function (t) {
       if (Array.isArray(t[key])) return t[key].indexOf(value) !== -1;
       return t[key] === value;
     }).length;
@@ -193,12 +270,14 @@
     } else {
       state[g.key] = (state[g.key] === value) ? null : value;
     }
+    limit = CAP;
     syncChips();
     render();
   }
 
   function syncChips() {
     GROUPS.forEach(function (g) {
+      if (!chipRefs[g.key]) return;
       chipRefs[g.key].forEach(function (ref) {
         let on;
         if (g.multi) on = state[g.key].has(ref.value);
@@ -208,7 +287,7 @@
     });
   }
 
-  /* ---------- Отрисовка результатов ---------- */
+  /* ---------- Результаты ---------- */
 
   function render() {
     const res = compute();
@@ -224,7 +303,7 @@
       list.sort(function (a, b) { return a.artist.localeCompare(b.artist, "ru"); });
     }
 
-    countEl.innerHTML = "Найдено: <b>" + list.length + "</b> из " + TRACKS.length;
+    countEl.innerHTML = "Найдено: <b>" + list.length + "</b> из " + DB.length;
 
     if (res.dropped.length > 0 && list.length > 0) {
       const names = res.dropped.map(function (k) { return TITLES[k]; }).join(", ");
@@ -242,10 +321,11 @@
       return;
     }
 
-    const html = list.map(function (t, i) {
+    const shown = list.slice(0, limit);
+    const html = shown.map(function (t) {
       const meta = t.genre.join(", ") + " · " + t.era + " · " + fmtDur(t.dur) + " · энергия " + t.energy;
       return '' +
-        '<article class="card" data-idx="' + i + '">' +
+        '<article class="card">' +
           '<div class="title">' + esc(t.title) + '</div>' +
           '<div class="artist">' + esc(t.artist) + '</div>' +
           '<div class="meta">' + esc(meta) + '</div>' +
@@ -256,6 +336,18 @@
     }).join("");
 
     results.innerHTML = html;
+
+    if (list.length > limit) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "more";
+      more.textContent = "Показать ещё " + Math.min(CAP, list.length - limit) + " из " + (list.length - limit);
+      more.addEventListener("click", function () {
+        limit += CAP;
+        render();
+      });
+      results.appendChild(more);
+    }
   }
 
   function esc(s) {
@@ -300,18 +392,16 @@
     document.body.removeChild(ta);
   }
 
-  /* ---------- Случайная песня ---------- */
+  /* ---------- Случайная ---------- */
 
   randomBtn.addEventListener("click", function () {
     const list = compute().list;
     if (list.length === 0) return;
-
     const cards = results.querySelectorAll(".card");
+    if (cards.length === 0) return;
     const idx = Math.floor(Math.random() * cards.length);
-
     cards.forEach(function (c) { c.classList.remove("picked"); });
     const card = cards[idx];
-    if (!card) return;
     card.classList.add("picked");
     card.scrollIntoView({ behavior: "smooth", block: "center" });
   });
@@ -320,11 +410,30 @@
 
   resetBtn.addEventListener("click", function () {
     GROUPS.forEach(function (g) {
-      if (g.multi) state[g.key].clear(); else state[g.key] = null;
+      if (g.type === "range") { state[g.key].min = g.min; state[g.key].max = g.max; }
+      else if (g.multi) state[g.key].clear();
+      else state[g.key] = null;
     });
+    limit = CAP;
     syncChips();
+    resetRangeUi();
     render();
   });
+
+  function resetRangeUi() {
+    const minInput = document.querySelector(".range-min");
+    const maxInput = document.querySelector(".range-max");
+    if (!minInput) return;
+    minInput.value = "0";
+    maxInput.value = String(DUR_MAX);
+    const fill = document.querySelector(".range-fill");
+    if (fill) { fill.style.left = "0%"; fill.style.right = "0%"; }
+    const head = document.querySelector(".range-head");
+    if (head && head.children.length >= 2) {
+      head.children[0].textContent = fmtDur(0);
+      head.children[1].textContent = fmtDur(DUR_MAX);
+    }
+  }
 
   /* ---------- Старт ---------- */
 
