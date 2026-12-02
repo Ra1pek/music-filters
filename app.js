@@ -68,6 +68,7 @@
   totalEl.textContent = String(DB.length);
 
   let limit = CAP;
+  let durCountEl = null;
 
   /* ---------- Вспомогательное ---------- */
 
@@ -98,14 +99,14 @@
 
   /* ---------- Проверка трека ---------- */
 
-  function test(track, st) {
-    if (st.mood.size && !track.mood.some(function (m) { return st.mood.has(m); })) return false;
-    if (st.genre.size && !track.genre.some(function (g) { return st.genre.has(g); })) return false;
-    if (st.energy !== null && track.energy !== st.energy) return false;
-    if (st.tempo !== null && track.tempo !== st.tempo) return false;
-    if (st.lang !== null && track.lang !== st.lang) return false;
-    if (st.era.size && !st.era.has(track.era)) return false;
-    if (track.dur < st.dur.min || track.dur > st.dur.max) return false;
+  function test(track, st, skip) {
+    if (skip !== "mood" && st.mood.size && !track.mood.some(function (m) { return st.mood.has(m); })) return false;
+    if (skip !== "genre" && st.genre.size && !track.genre.some(function (g) { return st.genre.has(g); })) return false;
+    if (skip !== "energy" && st.energy !== null && track.energy !== st.energy) return false;
+    if (skip !== "tempo" && st.tempo !== null && track.tempo !== st.tempo) return false;
+    if (skip !== "lang" && st.lang !== null && track.lang !== st.lang) return false;
+    if (skip !== "era" && st.era.size && !st.era.has(track.era)) return false;
+    if (skip !== "dur" && (track.dur < st.dur.min || track.dur > st.dur.max)) return false;
     return true;
   }
 
@@ -135,6 +136,38 @@
       if (list.length > 0) break;
     }
     return { list: list, dropped: dropped };
+  }
+
+  /* ---------- Живые счётчики на фильтрах ---------- */
+
+  function buildPool(skipKey) {
+    const st = cloneState();
+    return DB.filter(function (t) { return test(t, st, skipKey); });
+  }
+
+  function valueMatches(track, key, value) {
+    if (Array.isArray(track[key])) return track[key].indexOf(value) !== -1;
+    return track[key] === value;
+  }
+
+  function updateFacets() {
+    GROUPS.forEach(function (g) {
+      if (!chipRefs[g.key]) return;
+      const pool = buildPool(g.key);
+      chipRefs[g.key].forEach(function (ref) {
+        const n = pool.filter(function (t) { return valueMatches(t, g.key, ref.value); }).length;
+        ref.num.textContent = String(n);
+        ref.el.classList.toggle("zero", n === 0);
+      });
+    });
+
+    if (durCountEl) {
+      const poolDur = buildPool("dur");
+      const n = poolDur.filter(function (t) {
+        return t.dur >= state.dur.min && t.dur <= state.dur.max;
+      }).length;
+      durCountEl.textContent = n + " шт.";
+    }
   }
 
   /* ---------- Фильтры ---------- */
@@ -175,7 +208,7 @@
           btn.addEventListener("click", function () { toggle(g, value); });
 
           chips.appendChild(btn);
-          chipRefs[g.key].push({ value: value, el: btn });
+          chipRefs[g.key].push({ value: value, el: btn, num: span });
         });
 
         group.appendChild(chips);
@@ -196,6 +229,11 @@
     head.appendChild(from);
     head.appendChild(document.createTextNode("  —  "));
     head.appendChild(to);
+
+    durCountEl = document.createElement("span");
+    durCountEl.className = "range-count";
+    durCountEl.textContent = "";
+    head.appendChild(durCountEl);
 
     const track = document.createElement("div");
     track.className = "range-track";
@@ -304,6 +342,7 @@
     }
 
     countEl.innerHTML = "Найдено: <b>" + list.length + "</b> из " + DB.length;
+    updateFacets();
 
     if (res.dropped.length > 0 && list.length > 0) {
       const names = res.dropped.map(function (k) { return TITLES[k]; }).join(", ");
